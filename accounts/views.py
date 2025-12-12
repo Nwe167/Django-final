@@ -1,6 +1,7 @@
 from django.shortcuts import render ,redirect
 from .forms import ItemForm ,ProductForm
 from .models import *
+from django.db.models import Count
 from django.shortcuts import get_object_or_404
 from django.core.paginator import Paginator
 from django.db.models import Min, Max
@@ -8,15 +9,111 @@ from .models import *
 from django.http import HttpResponse ,JsonResponse
 # Create your views here.
 def indexSport(request):
-    DTProduct= Product.objects.all()
     sliders = HomeSlider.objects.all()
     deal = DealOfTheMonth.objects.last()
-    context={
+    categories = Category.objects.all()
+
+    # Start with all products
+    products = Product.objects.all()  
+
+    # Get category filter from GET
+    category_id = request.GET.get('category')
+    if category_id:
+        products = products.filter(categoryID__id=category_id)
+
+    # Get search query
+    search_query = request.GET.get('q')
+    if search_query:
+        products = products.filter(
+            productName__icontains=search_query
+        ) | products.filter(
+            categoryID__categoryName__icontains=search_query
+        )
+
+    # Store total count before limiting
+    total_products = products.count()
+
+    # Get product count limit from GET parameter
+    count = request.GET.get('count', '8')  # Default to 8
+    
+    if count != 'all':
+        try:
+            limit = int(count)
+            products = products[:limit]
+        except ValueError:
+            products = products[:8]  # Default to 8 if invalid
+
+    context = {
         "sliders": sliders,
-        'ObjDTProduct':DTProduct,
         "deal": deal,
+        "categories": categories,
+        "ObjDTProduct": products,
+        "category_id": category_id,
+        "search_query": search_query,
+        "total_products": total_products,  # Total before limiting
     }
-    return render(request, "sports/index.html",context)
+
+    return render(request, "sports/index.html", context)
+
+
+def search_suggestions(request):
+    """
+    AJAX endpoint for autocomplete suggestions
+    """
+    print("=== Search Suggestions Called ===")
+    
+    query = request.GET.get('q', '').strip()
+    category_id = request.GET.get('category', '')
+    
+    print(f"Query: {query}")
+    print(f"Category ID: {category_id}")
+    
+    suggestions = []
+    
+    if len(query) >= 1:
+        # Filter products by name
+        products_by_name = Product.objects.filter(productName__icontains=query)
+        
+        # Filter products by category name
+        products_by_category = Product.objects.filter(categoryID__categoryName__icontains=query)
+        
+        # Combine both querysets
+        all_products = (products_by_name | products_by_category).distinct()
+        
+        # Apply category filter if provided
+        if category_id:
+            all_products = all_products.filter(categoryID__id=category_id)
+        
+        # Limit to 10 products
+        all_products = all_products[:10]
+        
+        print(f"Found {all_products.count()} products")
+        
+        # Format product suggestions
+        for product in all_products:
+            suggestions.append({
+                'name': product.productName,
+                'category': product.categoryID.categoryName,
+                'type': 'product'
+            })
+        
+        # Also add matching category names
+        categories = Category.objects.filter(categoryName__icontains=query)[:5]
+        
+        print(f"Found {categories.count()} categories")
+        
+        for category in categories:
+            suggestions.append({
+                'name': category.categoryName,
+                'category': '',
+                'type': 'category'
+            })
+    
+    print(f"Total suggestions: {len(suggestions)}")
+    print(f"Returning JSON: {suggestions}")
+    
+    return JsonResponse({'suggestions': suggestions})
+
 def aboutSport(request):
     return render(request, "sports/about.html")
 def cartSport(request):
@@ -30,6 +127,12 @@ def blogsingleSport(request):
 from django.shortcuts import render
 from .models import Product, Category
 
+
+from django.shortcuts import render
+from django.core.paginator import Paginator
+from django.http import JsonResponse
+# from .models import Product, Category
+
 def shopSport(request):
     products = Product.objects.all()
     categories = Category.objects.all()
@@ -39,12 +142,24 @@ def shopSport(request):
     price_to = request.GET.get('price_to')
     category_id = request.GET.get('category')
     sort = request.GET.get('sort')
+    search_query = request.GET.get('q')  # Search query
+    count = request.GET.get('count', '12')  # Product count per page, default 12
 
     # ==========================
     # Filter by category
     # ==========================
     if category_id:
         products = products.filter(categoryID__id=category_id)
+
+    # ==========================
+    # Filter by search query
+    # ==========================
+    if search_query:
+        products = products.filter(
+            productName__icontains=search_query
+        ) | products.filter(
+            categoryID__categoryName__icontains=search_query
+        )
 
     # ==========================
     # Filter by price
@@ -62,22 +177,33 @@ def shopSport(request):
     elif sort == 'price_desc':
         products = products.order_by('-price')
 
-    # ================================
-    # Pagination (must be OUTSIDE sort)
-    # ================================
-    paginator = Paginator(products, 6)  # Show 6 products per page
-    page_number = request.GET.get('page')
-    page_obj = paginator.get_page(page_number)
-
-    # ================================
+    # ==========================
     # Get price range for filter UI
-    # ================================
+    # ==========================
     min_price = Product.objects.order_by('price').first().price if Product.objects.exists() else 0
     max_price = Product.objects.order_by('-price').first().price if Product.objects.exists() else 1000
 
+    # ==========================
+    # Determine products per page
+    # ==========================
+    if count == 'all':
+        per_page = products.count() or 12  # Show all products
+    else:
+        try:
+            per_page = int(count)
+        except ValueError:
+            per_page = 12  # Default to 12 if invalid
+
+    # ================================
+    # Pagination
+    # ================================
+    paginator = Paginator(products, per_page)
+    page_number = request.GET.get('page')
+    page_obj = paginator.get_page(page_number)
+
     context = {
         'categories': categories,
-        'page_obj': page_obj,          # use this to loop products
+        'page_obj': page_obj,
         'price_from': price_from,
         'price_to': price_to,
         'sort': sort,
@@ -87,6 +213,8 @@ def shopSport(request):
     }
 
     return render(request, "sports/shop.html", context)
+
+
 
 
 
@@ -122,6 +250,7 @@ def create_book(request):
 def book_list(request):
     books = Book.objects.all()
     return render(request, 'sports/book_list.html', {'books': books})
+
 
 def update_book(request, book_id):
     book = get_object_or_404(Book, id=book_id)
@@ -245,6 +374,7 @@ def view_cart(request):
 
     request.session['cart'] = cart
 
+
     return render(request, 'sports/cart.html', {
         'cart': cart,
         'total_price': total_price
@@ -287,7 +417,34 @@ def update_cart_quantity(request):
         'cart_total': total_price
     })
 
+def billing_add(request):
+    cart = request.session.get('cart', {})
+    total_price = sum(item['total'] for item in cart.values())
 
+    if request.method == "POST":
+        data = request.POST
+        qr_image = request.FILES.get('qr_code_image')
 
+        billing = BillingDetail(
+            first_name=data['first_name'],
+            last_name=data['last_name'],
+            country=data['country'],
+            address=data['address'],
+            town=data['town'],
+            postcode=data['postcode'],
+            phone=data['phone'],
+            email=data['email'],
+            qr_code_image=qr_image,
+            total=data['total']
+        )
+        billing.save()
+        return redirect('billing_list')
+    
+    return render(request, 'sports/checkout.html', {
+        'cart': cart,
+        'total_price': total_price,
+    })
 
-
+def billing_list(request):
+    billings = BillingDetail.objects.all()
+    return render(request, 'sports/BillingList.html', {'billings': billings})
